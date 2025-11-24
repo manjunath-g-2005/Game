@@ -1,0 +1,713 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Temple Rush: Reloaded</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #7EC0EE; /* Slightly deeper sky blue */
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        #game-container {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 1;
+        }
+
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 10;
+            pointer-events: none; /* Let clicks pass through to canvas if needed, mostly handled via listeners */
+        }
+
+        /* HUD */
+        #score-display {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: #FFD700;
+            font-size: 32px;
+            font-weight: bold;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.8);
+            font-family: 'Courier New', Courier, monospace;
+        }
+
+        #distance-display {
+            position: absolute;
+            top: 60px;
+            left: 20px;
+            color: #ffffff;
+            font-size: 20px;
+            font-weight: bold;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.8);
+        }
+
+        /* Menus */
+        .menu-screen {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.7);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            pointer-events: auto;
+            backdrop-filter: blur(5px);
+            transition: opacity 0.3s;
+        }
+
+        .hidden {
+            opacity: 0;
+            pointer-events: none;
+        }
+
+        h1 {
+            color: #FFD700;
+            font-size: 4rem;
+            margin-bottom: 10px;
+            text-transform: uppercase;
+            letter-spacing: 5px;
+            text-shadow: 0 0 20px #FF4500;
+            text-align: center;
+        }
+
+        p {
+            color: white;
+            font-size: 1.2rem;
+            margin-bottom: 30px;
+            text-align: center;
+            max-width: 80%;
+        }
+
+        .btn {
+            background: linear-gradient(45deg, #FF4500, #FF8C00);
+            border: none;
+            padding: 15px 40px;
+            color: white;
+            font-size: 1.5rem;
+            font-weight: bold;
+            border-radius: 50px;
+            cursor: pointer;
+            box-shadow: 0 5px 15px rgba(255, 69, 0, 0.4);
+            transition: transform 0.1s, box-shadow 0.1s;
+            text-transform: uppercase;
+        }
+
+        .btn:active {
+            transform: scale(0.95);
+            box-shadow: 0 2px 10px rgba(255, 69, 0, 0.4);
+        }
+
+        .controls-hint {
+            margin-top: 30px;
+            display: flex;
+            gap: 20px;
+            color: #ccc;
+        }
+        
+        .key {
+            border: 1px solid #666;
+            padding: 5px 10px;
+            border-radius: 5px;
+            background: rgba(255,255,255,0.1);
+        }
+
+        #game-over-stats {
+            font-size: 2rem;
+            color: white;
+            margin-bottom: 20px;
+            font-weight: bold;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="game-container"></div>
+
+    <div id="ui-layer">
+        <div id="score-display">0</div>
+        <div id="distance-display">0m</div>
+
+        <!-- Start Screen -->
+        <div id="start-screen" class="menu-screen">
+            <h1>Temple Rush</h1>
+            <p>Escape the endless ruins!</p>
+            <button class="btn" id="start-btn">Run!</button>
+            <div class="controls-hint">
+                <div class="key">←</div>
+                <div class="key">↑</div>
+                <div class="key">↓</div>
+                <div class="key">→</div>
+                <span>or Swipe</span>
+            </div>
+        </div>
+
+        <!-- Game Over Screen -->
+        <div id="game-over-screen" class="menu-screen hidden">
+            <h1 style="color: #ff4444;">Game Over</h1>
+            <div id="game-over-stats">Score: 0</div>
+            <button class="btn" id="restart-btn">Try Again</button>
+        </div>
+    </div>
+
+    <!-- Three.js CDN -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    
+    <script>
+        /**
+         * TEMPLE RUSH - 3D Endless Runner
+         * Built with Three.js
+         */
+
+        // --- Game Configuration ---
+        const CONFIG = {
+            laneWidth: 4,
+            pathLength: 1000,
+            initialSpeed: 15,
+            maxSpeed: 40,
+            acceleration: 0.2, // Speed increase per second
+            jumpHeight: 3.5,
+            jumpDuration: 0.6,
+            slideDuration: 0.8,
+            gravity: 25,
+            colors: {
+                sky: 0x87CEEB,
+                fog: 0xE6D4A5, // Sandy fog
+                ground: 0xD2B48C, // Tan
+                groundStripe: 0xC19A6B,
+                obstacle: 0x5D4037, // Dark wood/stone
+                coin: 0xFFD700,
+                player: 0x2196F3,
+                pillar: 0x8D6E63
+            }
+        };
+
+        // --- Global State ---
+        let scene, camera, renderer;
+        let player;
+        let worldChunks = [];
+        let obstacles = [];
+        let coins = [];
+        let particles = [];
+        
+        let gameState = {
+            active: false,
+            score: 0,
+            distance: 0,
+            speed: CONFIG.initialSpeed,
+            lane: 0, // -1 (left), 0 (center), 1 (right)
+            isJumping: false,
+            isSliding: false,
+            verticalVelocity: 0,
+            slideTimer: 0,
+            targetX: 0
+        };
+
+        const clock = new THREE.Clock();
+
+        // --- Initialization ---
+        function init() {
+            // Scene Setup
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(CONFIG.colors.sky);
+            scene.fog = new THREE.Fog(CONFIG.colors.fog, 20, 90);
+
+            // Camera
+            camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 200);
+            camera.position.set(0, 5, 8);
+            camera.lookAt(0, 2, -10);
+
+            // Renderer
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true;
+            renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+            document.getElementById('game-container').appendChild(renderer.domElement);
+
+            // Lighting
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+            scene.add(ambientLight);
+
+            const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+            dirLight.position.set(10, 20, 10);
+            dirLight.castShadow = true;
+            dirLight.shadow.mapSize.width = 1024;
+            dirLight.shadow.mapSize.height = 1024;
+            dirLight.shadow.camera.near = 0.5;
+            dirLight.shadow.camera.far = 50;
+            // Align shadow camera to cover the immediate play area
+            dirLight.shadow.camera.left = -10;
+            dirLight.shadow.camera.right = 10;
+            dirLight.shadow.camera.top = 10;
+            dirLight.shadow.camera.bottom = -10;
+            scene.add(dirLight);
+
+            // Create Player
+            createPlayer();
+
+            // Create Initial World
+            for(let i=0; i<15; i++) {
+                createPathChunk(i * 20); // Chunks are 20 units long
+            }
+
+            // Event Listeners
+            window.addEventListener('resize', onWindowResize, false);
+            setupInputs();
+
+            // Start Loop
+            update();
+        }
+
+        function createPlayer() {
+            const geometry = new THREE.BoxGeometry(1, 1.8, 1);
+            const material = new THREE.MeshStandardMaterial({ 
+                color: CONFIG.colors.player,
+                roughness: 0.4 
+            });
+            player = new THREE.Mesh(geometry, material);
+            player.position.y = 0.9; // Sit on ground
+            player.castShadow = true;
+            player.receiveShadow = true;
+            
+            // Add a simple "head" to denote orientation
+            const headGeo = new THREE.BoxGeometry(0.8, 0.8, 0.8);
+            const head = new THREE.Mesh(headGeo, material);
+            head.position.y = 1.3;
+            // player.add(head); // Simplified to single box for smoother sliding logic scaling
+
+            scene.add(player);
+        }
+
+        // --- World Generation ---
+        
+        // We move the player forward, but to keep precision, we could move world back.
+        // For simplicity in this demo, we move player forward and delete objects behind.
+        
+        function createPathChunk(zPosition) {
+            const chunkLength = 20;
+            
+            // 1. The Ground
+            const geometry = new THREE.PlaneGeometry(16, chunkLength);
+            // Checkerboardish pattern using canvas texture or simple colors
+            // Let's use simple colors for performance and clean look
+            const material = new THREE.MeshLambertMaterial({ color: CONFIG.colors.ground });
+            
+            const floor = new THREE.Mesh(geometry, material);
+            floor.rotation.x = -Math.PI / 2;
+            floor.position.set(0, 0, -zPosition - chunkLength/2);
+            floor.receiveShadow = true;
+            scene.add(floor);
+            
+            // 2. The Decorative Sides (Pillars/Walls)
+            const pillarGeo = new THREE.BoxGeometry(1, 6, 1);
+            const pillarMat = new THREE.MeshLambertMaterial({ color: CONFIG.colors.pillar });
+            
+            // Left Pillar
+            const pLeft = new THREE.Mesh(pillarGeo, pillarMat);
+            pLeft.position.set(-7, 3, -zPosition - chunkLength/2);
+            pLeft.castShadow = true;
+            scene.add(pLeft);
+
+            // Right Pillar
+            const pRight = new THREE.Mesh(pillarGeo, pillarMat);
+            pRight.position.set(7, 3, -zPosition - chunkLength/2);
+            pRight.castShadow = true;
+            scene.add(pRight);
+
+            // Store chunk data to remove later
+            const chunkData = {
+                mesh: floor,
+                props: [pLeft, pRight],
+                zEnd: -zPosition - chunkLength
+            };
+            worldChunks.push(chunkData);
+
+            // 3. Obstacles & Coins (Only if zPosition > 40 to give safe start)
+            if (zPosition > 40) {
+                spawnObstaclesInChunk(-zPosition, chunkLength);
+            }
+        }
+
+        function spawnObstaclesInChunk(zStart, length) {
+            // zStart is negative (e.g., -40), growing more negative.
+            // Center of chunk is zStart - length/2
+            
+            // Randomly decide if this chunk has obstacles
+            if (Math.random() > 0.3) {
+                const lane = Math.floor(Math.random() * 3) - 1; // -1, 0, 1
+                const xPos = lane * CONFIG.laneWidth;
+                const zPos = zStart - length/2 - (Math.random() * 5); // Randomize within chunk
+
+                const type = Math.random();
+                
+                if (type < 0.4) {
+                    // Tall Obstacle (Must Slide)
+                    // Visual: An arch or high beam
+                    const hGeo = new THREE.BoxGeometry(3, 1, 1);
+                    const hMat = new THREE.MeshLambertMaterial({ color: 0x8D6E63 });
+                    const mesh = new THREE.Mesh(hGeo, hMat);
+                    mesh.position.set(xPos, 2.5, zPos); // High up
+                    mesh.castShadow = true;
+                    
+                    // Legs for the arch
+                    const legGeo = new THREE.BoxGeometry(0.5, 3, 0.5);
+                    const legL = new THREE.Mesh(legGeo, hMat);
+                    legL.position.set(-1.25, -1.5, 0);
+                    mesh.add(legL);
+                    const legR = new THREE.Mesh(legGeo, hMat);
+                    legR.position.set(1.25, -1.5, 0);
+                    mesh.add(legR);
+                    
+                    scene.add(mesh);
+                    obstacles.push({ mesh: mesh, type: 'high', active: true });
+                } 
+                else if (type < 0.8) {
+                    // Low Obstacle (Must Jump)
+                    const lGeo = new THREE.BoxGeometry(3, 1.2, 1);
+                    const lMat = new THREE.MeshLambertMaterial({ color: CONFIG.colors.obstacle });
+                    const mesh = new THREE.Mesh(lGeo, lMat);
+                    mesh.position.set(xPos, 0.6, zPos);
+                    mesh.castShadow = true;
+                    scene.add(mesh);
+                    obstacles.push({ mesh: mesh, type: 'low', active: true });
+                }
+                else {
+                    // Solid Block (Must Dodge)
+                    const bGeo = new THREE.BoxGeometry(3, 3, 3);
+                    const bMat = new THREE.MeshLambertMaterial({ color: CONFIG.colors.obstacle });
+                    const mesh = new THREE.Mesh(bGeo, bMat);
+                    mesh.position.set(xPos, 1.5, zPos);
+                    mesh.castShadow = true;
+                    scene.add(mesh);
+                    obstacles.push({ mesh: mesh, type: 'solid', active: true });
+                }
+            }
+
+            // Spawn Coins
+            if (Math.random() > 0.5) {
+                const lane = Math.floor(Math.random() * 3) - 1;
+                const xPos = lane * CONFIG.laneWidth;
+                // Spawn a row of coins
+                for(let k=0; k<3; k++) {
+                    const cGeo = new THREE.OctahedronGeometry(0.4);
+                    const cMat = new THREE.MeshPhongMaterial({ color: CONFIG.colors.coin, shininess: 100 });
+                    const coin = new THREE.Mesh(cGeo, cMat);
+                    // Coins slightly above ground
+                    coin.position.set(xPos, 1.0, zStart - length/2 + k*2);
+                    
+                    scene.add(coin);
+                    coins.push({ mesh: coin, active: true });
+                }
+            }
+        }
+
+        // --- Core Game Logic ---
+
+        function startGame() {
+            // Reset State
+            gameState.active = true;
+            gameState.score = 0;
+            gameState.distance = 0;
+            gameState.speed = CONFIG.initialSpeed;
+            gameState.lane = 0;
+            gameState.targetX = 0;
+            gameState.isJumping = false;
+            gameState.isSliding = false;
+            gameState.verticalVelocity = 0;
+            gameState.slideTimer = 0;
+
+            player.position.set(0, 0.9, 0);
+            player.scale.set(1, 1, 1);
+
+            // Clear old objects
+            obstacles.forEach(o => scene.remove(o.mesh));
+            obstacles = [];
+            coins.forEach(c => scene.remove(c.mesh));
+            coins = [];
+            // Note: We keep the ground chunks to avoid black void, just let them recycle naturally
+
+            // Reset UI
+            document.getElementById('start-screen').classList.add('hidden');
+            document.getElementById('game-over-screen').classList.add('hidden');
+            updateHUD();
+        }
+
+        function gameOver() {
+            gameState.active = false;
+            document.getElementById('game-over-stats').innerText = `Score: ${gameState.score} | Distance: ${Math.floor(gameState.distance)}m`;
+            document.getElementById('game-over-screen').classList.remove('hidden');
+        }
+
+        function updateHUD() {
+            document.getElementById('score-display').innerText = gameState.score;
+            document.getElementById('distance-display').innerText = Math.floor(gameState.distance) + "m";
+        }
+
+        // --- Controls ---
+        
+        function setupInputs() {
+            // Keyboard
+            document.addEventListener('keydown', (e) => {
+                if (!gameState.active) return;
+                
+                switch(e.key) {
+                    case 'ArrowLeft': 
+                    case 'a':
+                        moveLane(-1); break;
+                    case 'ArrowRight': 
+                    case 'd':
+                        moveLane(1); break;
+                    case 'ArrowUp': 
+                    case 'w':
+                    case ' ':
+                        jump(); break;
+                    case 'ArrowDown': 
+                    case 's':
+                        slide(); break;
+                }
+            });
+
+            // Touch / Swipe
+            let touchStartX = 0;
+            let touchStartY = 0;
+            
+            document.addEventListener('touchstart', (e) => {
+                touchStartX = e.touches[0].clientX;
+                touchStartY = e.touches[0].clientY;
+            }, false);
+
+            document.addEventListener('touchend', (e) => {
+                if (!gameState.active) return;
+                
+                const touchEndX = e.changedTouches[0].clientX;
+                const touchEndY = e.changedTouches[0].clientY;
+                
+                const dx = touchEndX - touchStartX;
+                const dy = touchEndY - touchStartY;
+                
+                if (Math.abs(dx) > Math.abs(dy)) {
+                    // Horizontal
+                    if (Math.abs(dx) > 30) { // Threshold
+                        if (dx > 0) moveLane(1);
+                        else moveLane(-1);
+                    }
+                } else {
+                    // Vertical
+                    if (Math.abs(dy) > 30) {
+                        if (dy > 0) slide(); // Swipe down
+                        else jump(); // Swipe up
+                    }
+                }
+            }, false);
+
+            // Buttons
+            document.getElementById('start-btn').addEventListener('click', startGame);
+            document.getElementById('restart-btn').addEventListener('click', startGame);
+        }
+
+        function moveLane(dir) {
+            const newLane = gameState.lane + dir;
+            if (newLane >= -1 && newLane <= 1) {
+                gameState.lane = newLane;
+                gameState.targetX = gameState.lane * CONFIG.laneWidth;
+            }
+        }
+
+        function jump() {
+            if (!gameState.isJumping && !gameState.isSliding) {
+                gameState.isJumping = true;
+                gameState.verticalVelocity = CONFIG.gravity * 0.55; // Initial impulse
+            }
+        }
+
+        function slide() {
+            if (!gameState.isSliding && !gameState.isJumping) {
+                gameState.isSliding = true;
+                gameState.slideTimer = CONFIG.slideDuration;
+                // Visual scale down
+                player.scale.y = 0.5;
+                player.position.y = 0.45; // Adjust position to stay on ground
+            } else if (gameState.isJumping) {
+                // Fast fall if swiping down while jumping
+                gameState.verticalVelocity = -20;
+            }
+        }
+
+        // --- Main Loop ---
+        function update() {
+            requestAnimationFrame(update);
+            
+            const dt = Math.min(clock.getDelta(), 0.1); // Cap delta to prevent huge jumps
+
+            if (gameState.active) {
+                // 1. Move Player Forward (Logically, we just increase distance and move obstacles relative to camera?)
+                // Actually easier: Move Player Z negative, Camera follows.
+                
+                const moveDist = gameState.speed * dt;
+                player.position.z -= moveDist;
+                gameState.distance += moveDist;
+                
+                // Increase speed gradually
+                if (gameState.speed < CONFIG.maxSpeed) {
+                    gameState.speed += CONFIG.acceleration * dt;
+                }
+
+                // 2. Horizontal Movement (Lerp)
+                player.position.x += (gameState.targetX - player.position.x) * 10 * dt;
+
+                // 3. Vertical Physics (Jump)
+                if (gameState.isJumping) {
+                    player.position.y += gameState.verticalVelocity * dt;
+                    gameState.verticalVelocity -= CONFIG.gravity * dt;
+
+                    if (player.position.y <= 0.9) {
+                        player.position.y = 0.9;
+                        gameState.isJumping = false;
+                        gameState.verticalVelocity = 0;
+                    }
+                }
+
+                // 4. Slide Logic
+                if (gameState.isSliding) {
+                    gameState.slideTimer -= dt;
+                    if (gameState.slideTimer <= 0) {
+                        gameState.isSliding = false;
+                        player.scale.y = 1;
+                        player.position.y = 0.9;
+                    }
+                }
+
+                // 5. Camera Follow
+                // Smooth follow
+                camera.position.z = player.position.z + 8;
+                camera.position.x = player.position.x * 0.3; // Slight tilt
+                
+                // 6. World Management
+                // Spawn new chunks if needed
+                const lastChunk = worldChunks[worldChunks.length - 1];
+                if (-lastChunk.zEnd < Math.abs(player.position.z) + 60) {
+                    // Current player z is negative e.g. -100. zEnd is positive value of distance? 
+                    // Let's rely on standard logic: player z decreases. 
+                    // lastChunk zEnd was calculated as negative.
+                    createPathChunk(-lastChunk.zEnd);
+                }
+
+                // Cleanup old chunks
+                if (worldChunks[0].zEnd > player.position.z + 20) { // Passed camera
+                    const chunk = worldChunks.shift();
+                    scene.remove(chunk.mesh);
+                    chunk.props.forEach(p => scene.remove(p));
+                }
+
+                // 7. Collision Detection & Coin Collection
+                checkCollisions();
+                updateCoins(dt);
+                
+                updateHUD();
+            }
+            
+            renderer.render(scene, camera);
+        }
+
+        function checkCollisions() {
+            const playerBox = new THREE.Box3().setFromObject(player);
+            // Shrink player box slightly to be forgiving
+            playerBox.expandByScalar(-0.2); 
+
+            for (let i = 0; i < obstacles.length; i++) {
+                const ob = obstacles[i];
+                if (!ob.active) continue;
+
+                // Optimization: Only check obstacles nearby
+                if (ob.mesh.position.z > player.position.z + 5 || ob.mesh.position.z < player.position.z - 5) continue;
+
+                const obBox = new THREE.Box3().setFromObject(ob.mesh);
+
+                if (playerBox.intersectsBox(obBox)) {
+                    // Collision!
+                    // Check logic based on type
+                    
+                    if (ob.type === 'low') {
+                        // If we are jumping high enough, we are safe.
+                        // Actually Box3 checks physical intersection. 
+                        // If we intersected, we hit it.
+                        gameOver();
+                    } else if (ob.type === 'high') {
+                        // If sliding, our box height is small.
+                        // If we hit it, we weren't sliding or didn't slide early enough.
+                        gameOver();
+                    } else {
+                        gameOver();
+                    }
+                }
+            }
+
+            // Cleanup old obstacles
+            obstacles = obstacles.filter(o => {
+                if (o.mesh.position.z > player.position.z + 20) {
+                    scene.remove(o.mesh);
+                    return false;
+                }
+                return true;
+            });
+        }
+
+        function updateCoins(dt) {
+            const playerBox = new THREE.Box3().setFromObject(player);
+            
+            coins.forEach(c => {
+                if (!c.active) return;
+                
+                // Rotate coin
+                c.mesh.rotation.y += 3 * dt;
+
+                if (c.mesh.position.z > player.position.z + 5 || c.mesh.position.z < player.position.z - 5) return;
+
+                const coinBox = new THREE.Box3().setFromObject(c.mesh);
+                if (playerBox.intersectsBox(coinBox)) {
+                    c.active = false;
+                    scene.remove(c.mesh);
+                    gameState.score += 10;
+                    
+                    // Simple pop effect could go here
+                }
+            });
+
+             // Cleanup old coins
+             coins = coins.filter(c => {
+                if (c.mesh.position.z > player.position.z + 20) {
+                    scene.remove(c.mesh);
+                    return false;
+                }
+                return c.active;
+            });
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        // Boot
+        init();
+
+    </script>
+</body>
+</html>
